@@ -236,9 +236,10 @@ def _extract_bank_details(content: str) -> tuple[str | None, str | None]:
     return (bank.group(1).strip(), bank.group(2)) if bank else (None, None)
 
 
-def extract_layout_genai(file_path: Path, cfg: dict[str, str]) -> dict:
-    """Method A: prebuilt-layout Markdown, then a chat model with a strict JSON schema."""
-    markdown = analyze_file(file_path, "prebuilt-layout", cfg).get("markdown", "")
+def extract_layout_genai_with_evidence(file_path: Path, cfg: dict[str, str]) -> tuple[dict, dict]:
+    """Run prebuilt Layout followed by GenAI and retain the actual Layout result."""
+    layout_result = analyze_file(file_path, "prebuilt-layout", cfg)
+    markdown = layout_result.get("markdown", "")
     if not markdown.strip():
         raise ValueError("Content Understanding Layout returned no invoice text.")
     extracted = json_response(
@@ -262,7 +263,13 @@ def extract_layout_genai(file_path: Path, cfg: dict[str, str]) -> dict:
         extracted["bank_name"] = extracted.get("bank_name") or bank_name
         extracted["bank_account"] = bank_account
     extracted["_method"] = "layout-genai"
-    return extracted
+    return extracted, layout_result
+
+
+def extract_layout_genai(file_path: Path, cfg: dict[str, str]) -> dict:
+    """Method A: prebuilt-layout Markdown, then a chat model with a strict JSON schema."""
+    invoice, _layout_result = extract_layout_genai_with_evidence(file_path, cfg)
+    return invoice
 
 
 def _value(field: dict | None):

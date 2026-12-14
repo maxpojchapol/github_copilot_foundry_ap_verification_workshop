@@ -30,3 +30,25 @@ Labs 1-5 take 3 hours, including the two 15-minute breaks. Set up GitHub/Copilot
 - Create a Foundry policy agent and visualize Agent Framework graph routing, human review and multi-agent handoffs.
 
 Only the workshop rules determine invoice outcomes. The exercises do not approve invoices or make payments.
+
+## Local AP review app
+
+The local Thai review app uses the synthetic workshop fixtures. From the repository root, start the
+backend in one terminal:
+
+```bash
+python -m uvicorn src.backend.main:app --port 8000
+```
+
+In another terminal, install the frontend dependencies and start Vite:
+
+```bash
+cd src/frontend
+npm install
+npm run dev
+```
+
+Open the local address printed by Vite. Sample browsing and fixture-backed checks work without
+Foundry. Live PDF/image OCR and AI chat require valid credentials in the backend-only `.env`;
+service failures are shown in Thai rather than replaced with simulated results. The app does not
+write to the AP database, approve invoices, or initiate payments.

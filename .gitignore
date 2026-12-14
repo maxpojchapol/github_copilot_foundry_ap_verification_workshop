@@ -23,6 +23,7 @@ env/
 .ruff_cache/
 .ipynb_checkpoints/
 *.egg-info/
+*.tsbuildinfo
 
 # Editors and IDEs (keep shared example configs)
 .vscode/*
@@ -45,9 +46,6 @@ data/review_queue.sqlite3*
 
 # Azure / azd local state
 .azure/
-
-src/frontend/
-src/backend/
 
 # Internal meeting transcript; keep local and out of the public repository
 data/bangchak_ms_discovery_call_ai_foundry_github_workshop_2026-11-30.vtt

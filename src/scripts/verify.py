@@ -74,8 +74,17 @@ def verify_invoice(conn: sqlite3.Connection, invoice: dict) -> dict:
     """Apply the workshop policy to one normalized invoice and return checks plus outcome."""
     checks: list[dict] = []
 
-    def add(check_id: str, section: str, status: str, detail: str) -> None:
-        checks.append({"id": check_id, "section": section, "status": status, "detail": detail})
+    def add(
+        check_id: str,
+        section: str,
+        status: str,
+        detail: str,
+        evidence: dict | None = None,
+    ) -> None:
+        check = {"id": check_id, "section": section, "status": status, "detail": detail}
+        if evidence is not None:
+            check["evidence"] = evidence
+        checks.append(check)
 
     missing = [
         key for key in ("invoice_number", "invoice_date", "vendor_tax_id", "total", "vat")
@@ -115,13 +124,13 @@ def verify_invoice(conn: sqlite3.Connection, invoice: dict) -> dict:
 
     same_number = _rows(
         conn,
-        "SELECT invoice_number, status, invoice_date FROM invoices "
+        "SELECT invoice_id, invoice_number, status, invoice_date FROM invoices "
         "WHERE vendor_id = ? AND invoice_number = ? AND status <> 'REJECTED'",
         (vendor["vendor_id"], invoice.get("invoice_number") or ""),
     )
     same_amount = _rows(
         conn,
-        "SELECT invoice_number, status, invoice_date FROM invoices "
+        "SELECT invoice_id, invoice_number, status, invoice_date FROM invoices "
         "WHERE vendor_id = ? AND abs(total_amount - ?) < 0.01 AND status <> 'REJECTED'",
         (vendor["vendor_id"], invoice.get("total") or 0),
     )
@@ -164,7 +173,8 @@ def verify_invoice(conn: sqlite3.Connection, invoice: dict) -> dict:
             po_line = next((item for item in po_lines if item["line_no"] == line.get("line_no")), None)
         if po_line is None:
             add("line_match", "3", "HOLD",
-                f"Invoice line {line.get('line_no')} ({line.get('item_code') or line.get('description')}) not on PO")
+                f"Invoice line {line.get('line_no')} ({line.get('item_code') or line.get('description')}) not on PO",
+                {"invoice_line": line, "matching_keys": ["item_code", "line_no"]})
             continue
         price_variance = _round2(((line["unit_price"] - po_line["unit_price"]) / po_line["unit_price"]) * 100)
         price_ok = abs(price_variance) <= PRICE_TOLERANCE_PCT
@@ -180,10 +190,29 @@ def verify_invoice(conn: sqlite3.Connection, invoice: dict) -> dict:
             sign = "+" if price_variance > 0 else ""
             add("unit_price", "3.2", "HOLD",
                 f"{po_line['item_code']}: invoiced {_thb(line['unit_price'])} vs PO {_thb(po_line['unit_price'])} "
-                f"({sign}{price_variance}%, limit {PRICE_TOLERANCE_PCT}%)")
+                f"({sign}{price_variance}%, limit {PRICE_TOLERANCE_PCT}%)",
+                {
+                    "formula": "((invoice_unit_price - po_unit_price) / po_unit_price) * 100",
+                    "inputs": {
+                        "invoice_unit_price": line["unit_price"],
+                        "po_unit_price": po_line["unit_price"],
+                    },
+                    "values": {
+                        "absolute_difference": _round2(line["unit_price"] - po_line["unit_price"]),
+                        "variance_pct": price_variance,
+                        "threshold_pct": PRICE_TOLERANCE_PCT,
+                    },
+                })
         if not quantity_ok:
             add("quantity", "3.1", "HOLD",
-                f"{po_line['item_code']}: invoiced {line['quantity']} but only {po_line['received']} received")
+                f"{po_line['item_code']}: invoiced {line['quantity']} but only {po_line['received']} received",
+                {
+                    "formula": "invoice_quantity <= received_quantity",
+                    "inputs": {
+                        "invoice_quantity": line["quantity"],
+                        "received_quantity": po_line["received"],
+                    },
+                })
 
     if not any(item["id"] in {"unit_price", "quantity", "line_match"} for item in checks):
         add("line_match", "3.1-3.2", "PASS",
@@ -196,10 +225,39 @@ def verify_invoice(conn: sqlite3.Connection, invoice: dict) -> dict:
         "subtotal", "3.3", "PASS" if abs(diff) <= allowed else "HOLD",
         f"Invoice subtotal {_thb(invoice.get('subtotal') or 0)} vs expected {_thb(expected_subtotal)} "
         f"(diff {_thb(diff)}, allowed {_thb(allowed)})",
+        {
+            "formula": "sum(min(invoice_quantity, received_quantity) * po_unit_price)",
+            "inputs": {
+                "invoice_subtotal": invoice.get("subtotal") or 0,
+            },
+            "values": {
+                "expected_subtotal": expected_subtotal,
+                "difference": diff,
+                "allowed_difference": allowed,
+            },
+            "thresholds": {
+                "percent": TOTAL_TOLERANCE_PCT,
+                "amount_thb": TOTAL_TOLERANCE_THB,
+            },
+        },
     )
     expected_vat = _round2((invoice.get("subtotal") or 0) * VAT_RATE)
+    vat_difference = (invoice.get("vat") or 0) - expected_vat
     add(
         "vat", "3.4", "PASS" if abs((invoice.get("vat") or 0) - expected_vat) <= 1 else "HOLD",
         f"VAT {_thb(invoice.get('vat') or 0)} vs 7% = {_thb(expected_vat)}",
+        {
+            "formula": "invoice_subtotal * VAT_RATE",
+            "inputs": {
+                "invoice_subtotal": invoice.get("subtotal") or 0,
+                "invoice_vat": invoice.get("vat") or 0,
+            },
+            "values": {
+                "expected_vat": expected_vat,
+                "difference": vat_difference,
+                "absolute_tolerance_thb": 1,
+                "vat_rate": VAT_RATE,
+            },
+        },
     )
     return _summarize(invoice, vendor, checks, line_results)
